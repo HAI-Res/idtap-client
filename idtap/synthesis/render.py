@@ -291,99 +291,12 @@ def render_vocal(piece, inst_idx: int, sr: float = DEFAULT_SR,
                  uniform_vowel: bool = False,
                  consonants: bool = True,
                  vowel_space=None) -> np.ndarray:
-    ctrl = extract_track_control(piece, inst_idx, 0, control_rate)
-    n = _n_samples(ctrl, sr)
-    hop = _hop(sr, control_rate)
-    nf = ctrl.n_frames
-
-    f0 = _forward_fill_f0(ctrl.f0, ctrl.active)
-
-    # per-sample gain: automation curve * silence-boundary envelope
-    env = envelope_from_spans(ctrl, ramp=0.01, level=1.0)
-    gain = ctrl.gain * env
-
-    # formant control arrays: defaults, overwritten from each span onward
-    # (AudioParams hold their values between trajectories)
-    formants = np.zeros((6, nf), dtype=np.float64)
-    bws = np.zeros((6, nf), dtype=np.float64)
-    for j in range(6):
-        formants[j, :] = DEFAULT_F[j]
-        bws[j, :] = DEFAULT_B[j]
-
-    # Without a measured vowel space, scale the built-in (adult-male) table
-    # to the voice type, so a female singer is not rendered with male
-    # formants — which is what happened to every vocal track before this.
-    formant_scale = 1.0
-    if vowel_space is None:
-        try:
-            if piece.instrumentation[inst_idx] == Instrument.Vocal_F:
-                formant_scale = FEMALE_FORMANT_SCALE
-        except (AttributeError, IndexError):
-            pass
-
-    rate = ctrl.control_rate
-    spans = sorted(ctrl.spans, key=lambda s: s.start)
-    for s_idx, span in enumerate(spans):
-        k0 = max(int(np.ceil(span.start * rate - 1e-9)), 0)
-        if s_idx + 1 < len(spans):
-            k_end = min(int(np.ceil(spans[s_idx + 1].start * rate)), nf)
-        else:
-            k_end = nf
-        if k0 >= k_end:
-            continue
-        vowel = 'a' if uniform_vowel else span.vowel
-        s0, s1 = vowel_targets(vowel)
-        if formant_scale != 1.0:
-            s0 = [v * formant_scale if j < 3 else v for j, v in enumerate(s0)]
-            s1 = [v * formant_scale if j < 3 else v for j, v in enumerate(s1)]
-        if vowel_space is not None:
-            measured = vowel_space.get(vowel)
-            if measured is not None:
-                # a measured vowel is a single steady target: the built-in
-                # table's two-point glide is a stand-in for a real one
-                s0 = list(measured)
-                s1 = list(measured)
-        for k in range(k0, k_end):
-            t = k / rate - span.start
-            frac = t / SHWAH_TIME
-            if frac > 1.0:
-                frac = 1.0
-            elif frac < 0.0:
-                frac = 0.0
-            for j in range(3):
-                formants[j, k] = s0[j] + (s1[j] - s0[j]) * frac
-                bws[j, k] = s0[3 + j] + (s1[3 + j] - s0[3 + j]) * frac
-
-    # source-level / nasal / parallel-branch controls: neutral (cascade-only,
-    # no nasals, parallel branch off) defaults, which reproduce the web
-    # worklet exactly, then overwritten within consonant gesture windows.
-    extra = kernels.default_extra_ctrl(
-        nf,
-        cascade_voicing_db=KLATT_CASCADE_VOICING_DB,
-        cascade_aspiration_db=KLATT_CASCADE_ASPIRATION_DB,
-        cascade_aspiration_mod=KLATT_CASCADE_ASPIRATION_MOD)
-    par_formant_db = kernels.default_par_formant_db_ctrl(nf)
-
-    # Silence the voice source outside sounding trajectories. The web app
-    # relied on output gain alone, which leaves the synth ringing internally;
-    # that is inaudible there but would leak into any window a consonant
-    # gesture opens the gain for (e.g. a stop closure before a note).
-    silent = ~ctrl.active
-    if silent.any():
-        extra[kernels.ROW_CASC_VOICING_DB, silent] = kernels.OFF_DB
-        extra[kernels.ROW_CASC_ASPIRATION_DB, silent] = kernels.OFF_DB
-
-    if consonants:
-        from .gestures import apply_consonant_gestures
-        apply_consonant_gestures(ctrl, formants, bws, extra, par_formant_db,
-                                 gain, f0, float(sr))
-
-    seed = inst_idx * 1000 + 21
-    flutter_offset = float((seed * 2654435761) % 1000)
-    return kernels.klatt_voice(
-        f0, gain, formants, bws, extra, par_formant_db, n, float(sr), hop,
-        KLATT_FLUTTER, KLATT_OPEN_PHASE_RATIO, KLATT_BREATHINESS_DB,
-        seed, flutter_offset)
+    """A vocal track, through IDTAP's one Klatt voice (``voice.py``; the
+    same voice the web and Swift apps play)."""
+    from .voice import render_vocal as shared
+    return shared(piece, inst_idx, sr=sr, control_rate=control_rate,
+                  uniform_vowel=uniform_vowel, consonants=consonants,
+                  vowel_space=vowel_space)
 
 
 # ---------------------------------------------------------------------------

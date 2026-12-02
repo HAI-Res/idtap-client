@@ -51,6 +51,18 @@ jobs:
           uv pip install --system -e .[dev]
           uv pip install --system build twine toml
           
+      # The vocal voice (HAI-Res/idtap-klatt, Rust, private) at the commit the client pins. Needs a token
+      # that can read that repo in the IDTAP_KLATT_TOKEN secret; without it the vocal tests skip.
+      - name: Install the vocal voice (idtap-klatt)
+        env:
+          IDTAP_KLATT_TOKEN: ${{ secrets.IDTAP_KLATT_TOKEN }}
+        run: |
+          if [ -z "$IDTAP_KLATT_TOKEN" ]; then
+            echo "::warning::IDTAP_KLATT_TOKEN not set: vocal synthesis tests will be skipped"
+            exit 0
+          fi
+          uv pip install --system "idtap-klatt @ git+https://x-access-token:${IDTAP_KLATT_TOKEN}@github.com/HAI-Res/idtap-klatt@$(tr -d '[:space:]' < idtap/synthesis/KLATT_COMMIT)"
+
       - name: Run tests
         # REQUIRE_CONTRACT=1 makes the contract-conformance suite hard-fail if the
         # fixtures checkout above is missing (instead of silently skipping).

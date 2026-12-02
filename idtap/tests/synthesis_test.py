@@ -23,6 +23,13 @@ from idtap.synthesis import kernels
 from idtap.synthesis.control import (envelope_from_spans,
                                      cutoff_curve_with_dampens)
 
+import importlib.util
+
+# Vocal tracks are sung by IDTAP's Klatt voice (HAI-Res/idtap-klatt, a Rust library: see
+# idtap/synthesis/voice.py). Where it is not installed, the vocal renders are skipped, not failed.
+needs_voice = pytest.mark.skipif(importlib.util.find_spec("idtap_klatt") is None,
+                                 reason="idtap-klatt (the vocal voice) is not installed")
+
 SR = 44100.0
 CONTROL_RATE = 200.0
 HOP = SR / CONTROL_RATE
@@ -427,7 +434,7 @@ def test_cutoff_curve_with_dampens():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("instrument", [Instrument.Sitar, Instrument.Sarangi,
-                                        Instrument.Vocal_M])
+                                        pytest.param(Instrument.Vocal_M, marks=needs_voice)])
 def test_render_track_end_to_end(instrument):
     vowel = 'a' if instrument == Instrument.Vocal_M else None
     piece = _build_piece(instrument, vowel=vowel, with_pluck=True)
@@ -453,6 +460,7 @@ def test_synthesize_piece_writes_wav(tmp_path: Path):
         assert wf.getnframes() == mix.shape[0]
 
 
+@needs_voice
 def test_synthesize_fixture_piece():
     fixture = Path(__file__).parent / 'fixtures' / 'serialization_test.json'
     data = json.loads(fixture.read_text())
@@ -503,6 +511,7 @@ def test_consonant_annotations_reach_spans():
 
 
 @pytest.mark.parametrize("ipa", ['k', 'kʰ', 'ʈ'])
+@needs_voice
 def test_voiceless_stop_closure_is_silent(ipa):
     """A voiceless closure must be true silence, not just a gain dip."""
     _, closure, vowel = _phases(ipa)
@@ -510,25 +519,31 @@ def test_voiceless_stop_closure_is_silent(ipa):
     assert np.sqrt(np.mean(vowel ** 2)) > 0.1  # the vowel still sounds
 
 
+@needs_voice
 def test_nasal_murmur_is_voiced_low_and_below_vowel():
     _, closure, vowel = _phases('m')
     c_rms = np.sqrt(np.mean(closure ** 2))
     v_rms = np.sqrt(np.mean(vowel ** 2))
     assert c_rms > 0.01                      # murmur is audible
-    assert 0.15 < c_rms / v_rms < 0.75       # but clearly below the vowel
+    # but clearly below the vowel. The shared voice plays 10 ms frames: a closure out of silence takes the note's
+    # full gain, where the old 5 ms grid caught the first frame of the 10 ms fade-in at half gain (the old
+    # renderer gives the same 0.78 at control_rate=100)
+    assert 0.15 < c_rms / v_rms < 0.85
     # murmur energy is overwhelmingly low-frequency
     lo = _band_energy(closure, SR, 100, 600)
     hi = _band_energy(closure, SR, 2500, 9000)
     assert hi < 0.05 * lo
 
 
+@needs_voice
 def test_voiced_stop_has_quiet_voice_bar():
     _, closure, vowel = _phases('g')
     c_rms = np.sqrt(np.mean(closure ** 2))
     v_rms = np.sqrt(np.mean(vowel ** 2))
-    assert 0.0 < c_rms < 0.2 * v_rms
+    assert 0.0 < c_rms < 0.3 * v_rms           # 0.21-0.24 on 10 ms frames (see the murmur test)
 
 
+@needs_voice
 def test_fricative_constriction_is_high_frequency():
     _, closure, _ = _phases('ʃ')
     lo = _band_energy(closure, SR, 100, 600)
@@ -536,6 +551,7 @@ def test_fricative_constriction_is_high_frequency():
     assert hi > lo
 
 
+@needs_voice
 def test_consonants_flag_disables_gestures():
     piece = _consonant_piece('k')
     on = render_track(piece, 0, sr=int(SR), control_rate=CONTROL_RATE,
@@ -552,6 +568,7 @@ def test_consonants_flag_disables_gestures():
 # measured vowel spaces
 # ---------------------------------------------------------------------------
 
+@needs_voice
 def test_female_voice_renders_with_higher_formants_by_default():
     """With no measured space, a female track must not get male formants."""
     male = render_track(_build_piece(Instrument.Vocal_M, vowel='a'), 0,
@@ -570,6 +587,7 @@ def test_female_voice_renders_with_higher_formants_by_default():
     assert peak(female, 900, 1900) > peak(male, 900, 1900)
 
 
+@needs_voice
 def test_measured_space_supersedes_voice_scaling():
     from idtap.synthesis.formants import VowelSpace
     piece = _build_piece(Instrument.Vocal_F, vowel='a')
@@ -633,6 +651,7 @@ def test_vowel_space_round_trip(tmp_path: Path):
     assert 'vowel space' in back.summary()
 
 
+@needs_voice
 def test_vowel_space_overrides_formants_in_render():
     from idtap.synthesis.formants import VowelSpace
     piece = _build_piece(Instrument.Vocal_F, vowel='a')
@@ -650,6 +669,7 @@ def test_vowel_space_overrides_formants_in_render():
     assert near_f2 > default_f2
 
 
+@needs_voice
 def test_unknown_vowel_falls_back_to_table():
     from idtap.synthesis.formants import VowelSpace
     piece = _build_piece(Instrument.Vocal_M, vowel='a')
@@ -661,6 +681,7 @@ def test_unknown_vowel_falls_back_to_table():
     assert np.max(np.abs(sig)) > 0
 
 
+@needs_voice
 def test_more_instruments_than_phrase_tracks():
     """Legacy transcriptions can declare instruments they have no phrase
     grid for; those tracks are skipped instead of raising IndexError."""
@@ -679,6 +700,7 @@ def test_more_instruments_than_phrase_tracks():
     assert np.max(np.abs(mix)) > 0.0
 
 
+@needs_voice
 def test_unknown_consonant_symbol_is_ignored():
     piece = _consonant_piece('not-a-phone')
     sig = render_track(piece, 0, sr=int(SR), control_rate=CONTROL_RATE)
