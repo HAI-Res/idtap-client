@@ -1,6 +1,6 @@
 """Python API package exposing IDTAP data classes and client."""
 
-__version__ = "0.1.60"
+__version__ = "0.1.61"
 
 from .client import SwaraClient, WriteGuardError
 from .constants import CONTRACT_VERSION
