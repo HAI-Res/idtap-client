@@ -1003,7 +1003,9 @@ class Piece:
             out: optional path; if given, a 16-bit PCM WAV file is written.
             tracks: instrument track indices to render (default: all).
             sr: output sample rate in Hz.
-            control_rate: control-signal rate in Hz (default 200).
+            control_rate: control-signal rate in Hz (default 200). Vocal tracks
+                ignore it when the ``idtap_klatt`` voice is installed (it
+                always runs at 100 control frames a second).
             uniform_vowel: render all vocal trajectories with the vowel 'a'.
             track_gains: optional per-track linear gains applied after
                 per-track normalization.

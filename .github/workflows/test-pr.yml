@@ -52,23 +52,34 @@ jobs:
           uv pip install --system build twine toml
           
       # The vocal voice (HAI-Res/idtap-klatt, Rust, private) at the commit the client pins. Needs a token
-      # that can read that repo in the IDTAP_KLATT_TOKEN secret; without it the vocal tests skip.
+      # that can read that repo in the IDTAP_KLATT_TOKEN secret; without it (fork PRs) the tests of that
+      # voice skip and vocal tracks are tested through the built-in voice.
+      # --no-cache: this repo is public, so the private source must not land in the uv cache saved above.
+      # The token reaches git through its environment config, so it is in no command line, URL or log.
       - name: Install the vocal voice (idtap-klatt)
+        id: voice
         env:
           IDTAP_KLATT_TOKEN: ${{ secrets.IDTAP_KLATT_TOKEN }}
         run: |
           if [ -z "$IDTAP_KLATT_TOKEN" ]; then
-            echo "::warning::IDTAP_KLATT_TOKEN not set: vocal synthesis tests will be skipped"
+            echo "::warning::IDTAP_KLATT_TOKEN not set: the idtap-klatt voice tests will be skipped"
             exit 0
           fi
-          uv pip install --system "idtap-klatt @ git+https://x-access-token:${IDTAP_KLATT_TOKEN}@github.com/HAI-Res/idtap-klatt@$(tr -d '[:space:]' < idtap/synthesis/KLATT_COMMIT)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${IDTAP_KLATT_TOKEN}@github.com/HAI-Res/idtap-klatt.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/HAI-Res/idtap-klatt"
+          uv pip install --system --no-cache "idtap-klatt @ git+https://github.com/HAI-Res/idtap-klatt@$(tr -d '[:space:]' < idtap/synthesis/KLATT_COMMIT)"
+          echo "installed=1" >> "$GITHUB_OUTPUT"
 
       - name: Run tests
         # REQUIRE_CONTRACT=1 makes the contract-conformance suite hard-fail if the
         # fixtures checkout above is missing (instead of silently skipping).
+        # REQUIRE_VOICE=1 (set when the voice was installed above) does the same
+        # for the idtap-klatt voice tests.
         env:
           IDTAP_CONTRACT_DIR: ${{ github.workspace }}/idtap-contract
           REQUIRE_CONTRACT: '1'
+          REQUIRE_VOICE: ${{ steps.voice.outputs.installed }}
         run: pytest idtap/tests/ -m "not integration"
         
       - name: Validate version consistency

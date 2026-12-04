@@ -88,8 +88,31 @@ jobs:
           CURRENT_VERSION=$(python -c "import idtap; print(idtap.__version__)")
           echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
           
+      # The vocal voice (HAI-Res/idtap-klatt, Rust, private) at the commit the client pins, as in
+      # test-pr.yml: --no-cache keeps the private source out of the uv cache of this public repo, and
+      # the token reaches git through its environment config, so it is in no command line, URL or log.
+      - name: Install the vocal voice (idtap-klatt)
+        id: voice
+        if: steps.release-check.outputs.mode != 'skip'
+        env:
+          IDTAP_KLATT_TOKEN: ${{ secrets.IDTAP_KLATT_TOKEN }}
+        run: |
+          if [ -z "$IDTAP_KLATT_TOKEN" ]; then
+            echo "::warning::IDTAP_KLATT_TOKEN not set: the idtap-klatt voice tests will be skipped"
+            exit 0
+          fi
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${IDTAP_KLATT_TOKEN}@github.com/HAI-Res/idtap-klatt.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/HAI-Res/idtap-klatt"
+          uv pip install --system --no-cache "idtap-klatt @ git+https://github.com/HAI-Res/idtap-klatt@$(tr -d '[:space:]' < idtap/synthesis/KLATT_COMMIT)"
+          echo "installed=1" >> "$GITHUB_OUTPUT"
+
       - name: Run tests
         if: steps.release-check.outputs.mode != 'skip'
+        # REQUIRE_VOICE=1 (set when the voice was installed above) makes the
+        # idtap-klatt voice tests fail, not skip, if the voice cannot be imported.
+        env:
+          REQUIRE_VOICE: ${{ steps.voice.outputs.installed }}
         run: |
           echo "Running tests before release..."
           pytest idtap/tests/ -m "not integration"

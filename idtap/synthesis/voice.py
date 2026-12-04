@@ -12,8 +12,9 @@ The library comes from the `idtap-klatt` package:
 
     pip install "idtap-klatt @ git+https://github.com/HAI-Res/idtap-klatt@<commit in KLATT_COMMIT>"
 
-(a Rust toolchain builds it). `kernels.klatt_voice`, `gestures.py`, `consonants.py` and `vowels.py` stay: they
-are the reference the voice's front end is generated from and tested against, and the Klatt corpus uses them.
+(a Rust toolchain builds it). Where it is not installed, `render.render_vocal` sings the track with the built-in
+Python voice instead (`kernels.klatt_voice`, `gestures.py`, `consonants.py`, `vowels.py`), which is also the
+reference the voice's front end is generated from and tested against, and what the Klatt corpus uses.
 """
 from __future__ import annotations
 
@@ -34,12 +35,35 @@ KLATT_COMMIT_FILE = os.path.join(os.path.dirname(__file__), "KLATT_COMMIT")
 def _klatt():
     try:
         import idtap_klatt
-    except ImportError as e:              # pragma: no cover - depends on the environment
-        commit = open(KLATT_COMMIT_FILE).read().strip()
+    except ImportError as e:
+        with open(KLATT_COMMIT_FILE) as f:
+            commit = f.read().strip()
         raise ImportError(
-            "vocal synthesis needs IDTAP's Klatt voice: pip install "
+            "IDTAP's Klatt voice is not installed: pip install "
             f"\"idtap-klatt @ git+https://github.com/HAI-Res/idtap-klatt@{commit}\" (needs Rust)") from e
     return idtap_klatt
+
+
+def available() -> bool:
+    """Whether the `idtap_klatt` package can be imported."""
+    try:
+        _klatt()
+    except ImportError:
+        return False
+    return True
+
+
+def _key(x: Any) -> Optional[str]:
+    """A pack key, or None for anything that is not a string."""
+    return x if isinstance(x, str) else None
+
+
+def _keys(x: Any) -> Any:
+    """An onset or coda: a pack key or a cluster (list) of keys. Anything else is None: the voice rejects
+    the whole track on a field of another type."""
+    if isinstance(x, list):
+        return x if x and all(isinstance(k, str) for k in x) else None
+    return _key(x)
 
 
 def _syllables(piece, inst_idx: int) -> Dict[str, Dict[str, Any]]:
@@ -60,9 +84,11 @@ def _syllables(piece, inst_idx: int) -> Dict[str, Dict[str, Any]]:
         uids = [t["uniqueId"] for t in trajs]
         if not uids or uids[0] not in starts:
             continue
+        lyric = syl.get("lyric")
         base = {"start": starts[uids[0]], "duration": sum(durs.get(u, 0.0) for u in uids), "pack": pack["id"],
-                "onset": syl.get("onset"), "nucleus": syl.get("nucleus"), "coda": syl.get("coda"),
-                "lyric_vowel": (syl.get("lyric") or {}).get("vowel")}
+                "onset": _keys(syl.get("onset")), "nucleus": _key(syl.get("nucleus")),
+                "coda": _keys(syl.get("coda")),
+                "lyric_vowel": _key(lyric.get("vowel")) if isinstance(lyric, dict) else None}
         for i, u in enumerate(uids):
             out[u] = dict(base, first=i == 0, last=i == len(uids) - 1)
     return out
@@ -81,11 +107,12 @@ def track_spec(piece, inst_idx: int, uniform_vowel: bool = False, consonants: bo
     spans: List[Dict[str, Any]] = []
     for traj, sp in zip(sounding, ctrl.spans):
         s: Dict[str, Any] = {"start": sp.start, "end": sp.end}
-        if sp.vowel:
+        # strings only: the projection of a tier with a non-string key leaves it on the trajectory
+        if sp.vowel and isinstance(sp.vowel, str):
             s["vowel"] = sp.vowel
-        if sp.start_consonant:
+        if sp.start_consonant and isinstance(sp.start_consonant, str):
             s["onset"] = sp.start_consonant
-        if sp.end_consonant:
+        if sp.end_consonant and isinstance(sp.end_consonant, str):
             s["coda"] = sp.end_consonant
         if traj.unique_id in tier:
             s["syllable"] = tier[traj.unique_id]
@@ -109,8 +136,9 @@ def track_spec(piece, inst_idx: int, uniform_vowel: bool = False, consonants: bo
 def render_vocal(piece, inst_idx: int, sr: float = SR, control_rate: Optional[float] = None,
                  uniform_vowel: bool = False, consonants: bool = True, vowel_space=None) -> np.ndarray:
     """A vocal track through the shared voice. `control_rate` is accepted for compatibility and ignored: the
-    voice's rows are 10 ms frames. The voice renders at 44.1 kHz; another `sr` is reached by linear
-    interpolation."""
+    voice's rows are 10 ms frames (100 a second). The voice renders at 44.1 kHz; another `sr` is reached by
+    linear interpolation. Raises ImportError where `idtap_klatt` is not installed (`render.render_vocal`
+    falls back to the built-in voice)."""
     K = _klatt()
     spec = track_spec(piece, inst_idx, uniform_vowel=uniform_vowel, consonants=consonants, vowel_space=vowel_space)
     rows = K.sing_rows(spec)
