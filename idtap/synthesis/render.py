@@ -6,6 +6,7 @@ output. Entry point: synthesize_piece() / Piece.synthesize().
 """
 from __future__ import annotations
 
+import warnings
 import wave
 from typing import List, Optional, Sequence
 
@@ -286,11 +287,14 @@ def render_sarangi(piece, inst_idx: int, sr: float = DEFAULT_SR,
     return out
 
 
-def render_vocal(piece, inst_idx: int, sr: float = DEFAULT_SR,
-                 control_rate: float = DEFAULT_CONTROL_RATE,
-                 uniform_vowel: bool = False,
-                 consonants: bool = True,
-                 vowel_space=None) -> np.ndarray:
+def _render_vocal_reference(piece, inst_idx: int, sr: float = DEFAULT_SR,
+                            control_rate: float = DEFAULT_CONTROL_RATE,
+                            uniform_vowel: bool = False,
+                            consonants: bool = True,
+                            vowel_space=None) -> np.ndarray:
+    """A vocal track through the built-in Python voice (``kernels.klatt_voice``
+    with the ``gestures.py`` consonant rules), at ``control_rate``. Used where
+    ``idtap_klatt`` is not installed."""
     ctrl = extract_track_control(piece, inst_idx, 0, control_rate)
     n = _n_samples(ctrl, sr)
     hop = _hop(sr, control_rate)
@@ -386,6 +390,49 @@ def render_vocal(piece, inst_idx: int, sr: float = DEFAULT_SR,
         seed, flutter_offset)
 
 
+_warned_builtin_voice = False
+
+
+def _warn_builtin_voice() -> None:
+    """Say, once per process, that vocal tracks use the built-in voice."""
+    global _warned_builtin_voice
+    if _warned_builtin_voice:
+        return
+    _warned_builtin_voice = True
+    warnings.warn(
+        "vocal tracks are rendered with idtap's built-in Python voice; the "
+        "newer voice (the one the IDTAP apps play) is the `idtap_klatt` "
+        "package, which is not installed", UserWarning, stacklevel=3)
+
+
+def render_vocal(piece, inst_idx: int, sr: float = DEFAULT_SR,
+                 control_rate: float = DEFAULT_CONTROL_RATE,
+                 uniform_vowel: bool = False,
+                 consonants: bool = True,
+                 vowel_space=None) -> np.ndarray:
+    """A vocal track, through IDTAP's one Klatt voice (``voice.py``; the
+    same voice the web and Swift apps play) where the ``idtap_klatt``
+    package is installed, else through the built-in Python voice (with one
+    warning per process).
+
+    ``control_rate`` applies to the built-in voice only: the ``idtap_klatt``
+    voice always runs at 100 control frames a second.
+    """
+    from . import voice
+    if voice.available():
+        return voice.render_vocal(piece, inst_idx, sr=sr,
+                                  control_rate=control_rate,
+                                  uniform_vowel=uniform_vowel,
+                                  consonants=consonants,
+                                  vowel_space=vowel_space)
+    _warn_builtin_voice()
+    return _render_vocal_reference(piece, inst_idx, sr=sr,
+                                   control_rate=control_rate,
+                                   uniform_vowel=uniform_vowel,
+                                   consonants=consonants,
+                                   vowel_space=vowel_space)
+
+
 # ---------------------------------------------------------------------------
 # top level
 # ---------------------------------------------------------------------------
@@ -395,6 +442,9 @@ def render_track(piece, inst_idx: int, sr: float = DEFAULT_SR,
                  uniform_vowel: bool = False,
                  consonants: bool = True,
                  vowel_space=None) -> Optional[np.ndarray]:
+    """Render one instrument track, or None for an instrument with no
+    renderer. ``control_rate`` does not apply to a vocal track sung by the
+    ``idtap_klatt`` voice (see ``render_vocal``)."""
     inst = piece.instrumentation[inst_idx]
     if inst == Instrument.Sitar:
         return render_sitar(piece, inst_idx, sr, control_rate)
@@ -425,7 +475,9 @@ def synthesize_piece(piece, out: Optional[str] = None,
         tracks: instrument track indices to include (default: all).
         sr: output sample rate.
         control_rate: control-signal rate in Hz (default 200 = 5 ms hop,
-            finer than the web app's 20 ms).
+            finer than the web app's 20 ms). Vocal tracks ignore it when
+            the ``idtap_klatt`` voice is installed: that voice always runs
+            at 100 control frames a second.
         uniform_vowel: render all vocal trajectories with the vowel 'a'.
         track_gains: optional per-selected-track linear gains applied after
             per-track peak normalization.

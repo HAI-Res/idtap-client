@@ -23,6 +23,35 @@ from idtap.synthesis import kernels
 from idtap.synthesis.control import (envelope_from_spans,
                                      cutoff_curve_with_dampens)
 
+import warnings
+
+from idtap.synthesis import render as render_mod
+from idtap.synthesis import voice as voice_mod
+
+
+# Vocal tracks are sung by IDTAP's Klatt voice (HAI-Res/idtap-klatt, a Rust library: see
+# idtap/synthesis/voice.py) and, where it is not installed, by the built-in Python voice. Tests marked
+# needs_voice check the Klatt voice itself: without it they are skipped, or failed when REQUIRE_VOICE=1
+# (CI sets it wherever it could install the voice).
+@pytest.fixture
+def _klatt_voice():
+    if voice_mod.available():
+        return
+    if os.environ.get("REQUIRE_VOICE") == "1":
+        pytest.fail("REQUIRE_VOICE=1 but idtap-klatt (the vocal voice) is not importable")
+    pytest.skip("idtap-klatt (the vocal voice) is not installed")
+
+
+needs_voice = pytest.mark.usefixtures("_klatt_voice")
+
+
+def test_voice_available():
+    """With REQUIRE_VOICE=1 the Klatt voice must be importable (and so the needs_voice tests run)."""
+    if os.environ.get("REQUIRE_VOICE") != "1":
+        pytest.skip("REQUIRE_VOICE not set: the Klatt voice is optional locally")
+    assert voice_mod.available()
+
+
 SR = 44100.0
 CONTROL_RATE = 200.0
 HOP = SR / CONTROL_RATE
@@ -503,6 +532,7 @@ def test_consonant_annotations_reach_spans():
 
 
 @pytest.mark.parametrize("ipa", ['k', 'kʰ', 'ʈ'])
+@needs_voice
 def test_voiceless_stop_closure_is_silent(ipa):
     """A voiceless closure must be true silence, not just a gain dip."""
     _, closure, vowel = _phases(ipa)
@@ -510,25 +540,31 @@ def test_voiceless_stop_closure_is_silent(ipa):
     assert np.sqrt(np.mean(vowel ** 2)) > 0.1  # the vowel still sounds
 
 
+@needs_voice
 def test_nasal_murmur_is_voiced_low_and_below_vowel():
     _, closure, vowel = _phases('m')
     c_rms = np.sqrt(np.mean(closure ** 2))
     v_rms = np.sqrt(np.mean(vowel ** 2))
     assert c_rms > 0.01                      # murmur is audible
-    assert 0.15 < c_rms / v_rms < 0.75       # but clearly below the vowel
+    # but clearly below the vowel. The shared voice plays 10 ms frames: a closure out of silence takes the note's
+    # full gain, where the old 5 ms grid caught the first frame of the 10 ms fade-in at half gain (the old
+    # renderer gives the same 0.78 at control_rate=100)
+    assert 0.15 < c_rms / v_rms < 0.85
     # murmur energy is overwhelmingly low-frequency
     lo = _band_energy(closure, SR, 100, 600)
     hi = _band_energy(closure, SR, 2500, 9000)
     assert hi < 0.05 * lo
 
 
+@needs_voice
 def test_voiced_stop_has_quiet_voice_bar():
     _, closure, vowel = _phases('g')
     c_rms = np.sqrt(np.mean(closure ** 2))
     v_rms = np.sqrt(np.mean(vowel ** 2))
-    assert 0.0 < c_rms < 0.2 * v_rms
+    assert 0.0 < c_rms < 0.3 * v_rms           # 0.21-0.24 on 10 ms frames (see the murmur test)
 
 
+@needs_voice
 def test_fricative_constriction_is_high_frequency():
     _, closure, _ = _phases('ʃ')
     lo = _band_energy(closure, SR, 100, 600)
@@ -536,6 +572,7 @@ def test_fricative_constriction_is_high_frequency():
     assert hi > lo
 
 
+@needs_voice
 def test_consonants_flag_disables_gestures():
     piece = _consonant_piece('k')
     on = render_track(piece, 0, sr=int(SR), control_rate=CONTROL_RATE,
@@ -552,6 +589,7 @@ def test_consonants_flag_disables_gestures():
 # measured vowel spaces
 # ---------------------------------------------------------------------------
 
+@needs_voice
 def test_female_voice_renders_with_higher_formants_by_default():
     """With no measured space, a female track must not get male formants."""
     male = render_track(_build_piece(Instrument.Vocal_M, vowel='a'), 0,
@@ -570,6 +608,7 @@ def test_female_voice_renders_with_higher_formants_by_default():
     assert peak(female, 900, 1900) > peak(male, 900, 1900)
 
 
+@needs_voice
 def test_measured_space_supersedes_voice_scaling():
     from idtap.synthesis.formants import VowelSpace
     piece = _build_piece(Instrument.Vocal_F, vowel='a')
@@ -633,6 +672,7 @@ def test_vowel_space_round_trip(tmp_path: Path):
     assert 'vowel space' in back.summary()
 
 
+@needs_voice
 def test_vowel_space_overrides_formants_in_render():
     from idtap.synthesis.formants import VowelSpace
     piece = _build_piece(Instrument.Vocal_F, vowel='a')
@@ -650,6 +690,7 @@ def test_vowel_space_overrides_formants_in_render():
     assert near_f2 > default_f2
 
 
+@needs_voice
 def test_unknown_vowel_falls_back_to_table():
     from idtap.synthesis.formants import VowelSpace
     piece = _build_piece(Instrument.Vocal_M, vowel='a')
@@ -679,8 +720,124 @@ def test_more_instruments_than_phrase_tracks():
     assert np.max(np.abs(mix)) > 0.0
 
 
+@needs_voice
 def test_unknown_consonant_symbol_is_ignored():
     piece = _consonant_piece('not-a-phone')
     sig = render_track(piece, 0, sr=int(SR), control_rate=CONTROL_RATE)
     assert np.all(np.isfinite(sig))
     assert np.max(np.abs(sig)) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# without the Klatt voice: the built-in Python voice
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def no_klatt(monkeypatch):
+    """`import idtap_klatt` fails, and the once-per-process warning is armed."""
+    monkeypatch.setitem(sys.modules, 'idtap_klatt', None)
+    monkeypatch.setattr(render_mod, '_warned_builtin_voice', False)
+    assert not voice_mod.available()
+
+
+def _sitar_and_vocal_piece():
+    raga = Raga()
+
+    def track(vowel=None, pluck=False):
+        arts = {'0.00': Articulation({'name': 'pluck'})} if pluck else {}
+        note = Trajectory({'id': 0, 'pitches': [Pitch()], 'dur_tot': 1.0, 'articulations': arts,
+                           **({'vowel': vowel} if vowel else {})})
+        rest = Trajectory({'id': 12, 'pitches': [Pitch()], 'dur_tot': 1.0})
+        return [Phrase({'trajectories': [note], 'dur_tot': 1.0, 'raga': raga}),
+                Phrase({'trajectories': [rest], 'dur_tot': 1.0, 'raga': raga, 'start_time': 1.0})]
+
+    return Piece({'phraseGrid': [track(pluck=True), track(vowel='a')], 'raga': raga,
+                  'instrumentation': [Instrument.Sitar, Instrument.Vocal_M]})
+
+
+def test_vocal_piece_synthesizes_without_the_klatt_voice(no_klatt):
+    piece = _consonant_piece('k')                       # 0.5 s of silence, then a 1 s note
+    with pytest.warns(UserWarning, match='idtap_klatt') as caught:
+        mix = piece.synthesize(sr=22050)
+        again = piece.synthesize(sr=22050)
+    assert len([w for w in caught if 'idtap_klatt' in str(w.message)]) == 1   # once per process
+    assert mix.shape[0] == int(round(1.5 * 22050)) + 1
+    assert np.all(np.isfinite(mix))
+    assert np.sqrt(np.mean(mix[int(0.6 * 22050):] ** 2)) > 0.01               # the note sounds
+    assert np.array_equal(mix, again)
+    with pytest.raises(ImportError, match='idtap-klatt'):
+        voice_mod.render_vocal(piece, 0)
+
+
+def test_sitar_and_vocal_piece_synthesizes_without_the_klatt_voice(no_klatt):
+    piece = _sitar_and_vocal_piece()
+    with pytest.warns(UserWarning, match='idtap_klatt') as caught:
+        mix = piece.synthesize(sr=int(SR))
+        vocal = render_track(piece, 1, sr=int(SR), control_rate=CONTROL_RATE)
+    assert len([w for w in caught if 'idtap_klatt' in str(w.message)]) == 1
+    assert mix.shape[0] == int(round(2.0 * SR)) + 1
+    assert np.all(np.isfinite(mix))
+    assert np.max(np.abs(mix)) == pytest.approx(0.891)
+    # the vocal track itself: the built-in voice, sounding in the note and silent in the rest
+    assert vocal.shape[0] == int(round(2.0 * SR)) + 1
+    assert np.all(np.isfinite(vocal))
+    assert np.sqrt(np.mean(vocal[:int(SR)] ** 2)) > 0.01
+    assert np.sqrt(np.mean(vocal[int(1.2 * SR):] ** 2)) < 1e-4
+    # and it is in the mix: the mix differs from the sitar alone
+    sitar_only = piece.synthesize(sr=int(SR), tracks=[0])
+    assert not np.allclose(mix, sitar_only)
+
+
+def test_no_warning_for_a_piece_without_vocal_tracks(no_klatt):
+    piece = _build_piece(Instrument.Sitar, with_pluck=True)
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*idtap_klatt.*')
+        piece.synthesize(sr=22050)
+
+
+# ---------------------------------------------------------------------------
+# the syllable tier, as the Klatt voice takes it
+# ---------------------------------------------------------------------------
+
+def _tiered_piece(syllable):
+    """Two sung trajectories under one stored syllable (hindi-urdu pack)."""
+    pitch = {'swara': 0, 'raised': True, 'oct': 0, 'logOffset': 0.0}
+    trajs = [{'id': 0, 'pitches': [pitch], 'durTot': 0.5, 'durArray': [1.0], 'uniqueId': uid,
+              'articulations': {}, 'vowel': 'ā'} for uid in ('a1', 'a2')]
+    phrase = {'durTot': 1.0, 'durArray': [0.5, 0.5], 'startTime': 0.0, 'trajectoryGrid': [trajs],
+              'instrumentation': ['Vocal (F)'], 'uniqueId': 'ph0', 'groupsGrid': [[]],
+              'categorizationGrid': [], 'adHocCategorizationGrid': [],
+              'syllables': [dict({'anchor': {'traj': 'a1', 't': 0}}, **syllable)]}
+    doc = {'raga': {'name': 'Yaman', 'fundamental': 246.0}, 'instrumentation': ['Vocal (F)'],
+           'phraseGrid': [[phrase]], 'title': 't', '_id': 'p1', 'system': {'phonology': 'hindi-urdu'}}
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return Piece.from_json(doc)
+
+
+def test_syllable_fields_of_the_wrong_type_are_dropped():
+    """What reaches the voice is a string, or for an onset/coda a list of strings; the rest stays."""
+    piece = _tiered_piece({'onset': [1, 2], 'nucleus': 3, 'coda': ['n', 4],
+                           'lyric': {'vowel': 7, 'source': 'human'}})
+    syl = voice_mod._syllables(piece, 0)['a1']
+    assert (syl['onset'], syl['nucleus'], syl['coda'], syl['lyric_vowel']) == (None, None, None, None)
+    assert (syl['pack'], syl['start'], syl['duration'], syl['first']) == ('hindi-urdu', 0.0, 1.0, True)
+    good = voice_mod._syllables(_tiered_piece({'onset': ['b', 'r'], 'nucleus': 'ā', 'coda': 'n',
+                                               'lyric': {'vowel': 'ā', 'source': 'human'}}), 0)['a2']
+    assert (good['onset'], good['nucleus'], good['coda'], good['lyric_vowel']) == (['b', 'r'], 'ā', 'n', 'ā')
+    assert good['last'] and not good['first']
+
+
+@needs_voice
+@pytest.mark.parametrize("syllable", [
+    {'onset': [1, 2], 'nucleus': 3, 'coda': {'x': 1}, 'lyric': {'vowel': 7, 'source': 'human'}},
+    {'onset': ['b', 2], 'nucleus': 'ā', 'lyric': {'vowel': 'ā', 'source': 'human'}},
+    {'nucleus': ['ā'], 'coda': 1.5, 'lyric': {'vowel': None}},
+])
+def test_track_with_bad_syllable_fields_still_renders(syllable):
+    piece = _tiered_piece(syllable)
+    assert all(isinstance(sp.get('vowel', ''), str) for sp in voice_mod.track_spec(piece, 0)['spans'])
+    sig = render_track(piece, 0, sr=int(SR))
+    assert sig.shape[0] == int(round(1.0 * SR)) + 1
+    assert np.all(np.isfinite(sig))
+    assert np.sqrt(np.mean(sig ** 2)) > 0.01
