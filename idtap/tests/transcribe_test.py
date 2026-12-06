@@ -17,7 +17,23 @@ def test_start_transcription_sends_only_what_was_given():
     responses.post(BASE + 'api/transcribe', json={'jobId': 'j1', 'queuedAhead': 0})
     assert client.start_transcription('r1', model='student', tonic=220.0, voice='F', lam=0.05) == 'j1'
     assert json.loads(responses.calls[0].request.body) == {
-        'recordingId': 'r1', 'model': 'student', 'voice': 'F', 'separate': True, 'tonic': 220.0, 'lam': 0.05}
+        'recordingId': 'r1', 'model': 'syllable-refiner', 'voice': 'F', 'separate': True, 'tonic': 220.0, 'lam': 0.05}   # the old id is still taken
+
+
+@responses.activate
+def test_model_ids_and_language():
+    client = SwaraClient(auto_login=False)
+    responses.post(BASE + 'api/transcribe', json={'jobId': 'j1', 'queuedAhead': 0})
+    client.start_transcription('r1', model='syllable-refiner', tonic=220.0, language='yue-jyutping')
+    client.start_transcription('r1', model='rg_world_tx')
+    client.start_transcription('r1', model='hindustani-lm-rl')
+    sent = [json.loads(c.request.body) for c in responses.calls]
+    assert sent[0]['model'] == 'syllable-refiner' and sent[0]['language'] == 'yue-jyutping'
+    assert sent[1]['model'] == sent[2]['model'] == 'hindustani-lm-rl' and 'language' not in sent[1]
+    with pytest.raises(ValueError):
+        client.start_transcription('r1', model='syllable-refiner', tonic=220.0, language='klingon')
+    with pytest.raises(ValueError):
+        client.start_transcription('r1', model='syllable-refiner')    # no tonic
 
 
 def test_start_transcription_checks_arguments():

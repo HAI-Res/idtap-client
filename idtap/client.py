@@ -218,33 +218,53 @@ class SwaraClient:
 
     # ---- API methods ----
     # ---- model transcription ----
-    TRANSCRIPTION_MODELS = ("student", "rg_world_tx")
+    # The two vocal trajectory models:
+    #   "syllable-refiner"  Syllable proposer-refiner distilled model: any tradition; estimates syllables and
+    #                       cuts trajectories at them. Needs `tonic`; takes `language`.
+    #   "hindustani-lm-rl"  Hindustani LM-RL model: Hindustani only; estimates Sa when `tonic` is omitted.
+    TRANSCRIPTION_MODELS = ("syllable-refiner", "hindustani-lm-rl")
+    # ids used before 0.1.63, still accepted
+    _OLD_TRANSCRIPTION_MODELS = {"student": "syllable-refiner", "rg_world_tx": "hindustani-lm-rl"}
+    # languages the syllable-refiner can write syllables in (words for hin and yue-jyutping)
+    TRANSCRIPTION_LANGUAGES = ("hin", "yue-jyutping", "kmr-script_latin")
+
+    @classmethod
+    def _transcription_model(cls, model: str) -> str:
+        model = cls._OLD_TRANSCRIPTION_MODELS.get(model, model)
+        if model not in cls.TRANSCRIPTION_MODELS:
+            raise ValueError(f"model must be one of {cls.TRANSCRIPTION_MODELS}")
+        return model
 
     def start_transcription(
         self,
         recording_id: str,
-        model: str = "student",
+        model: str = "syllable-refiner",
         voice: str = "M",
         tonic: Optional[float] = None,
         title: Optional[str] = None,
         raga: Optional[str] = None,
         lam: Optional[float] = None,
         separate: bool = True,
+        language: Optional[str] = None,
     ) -> str:
         """Queue a model transcription of a recording on the server and return the job id.
 
-        The recording must be one you may view. `model` is "student" (needs `tonic`, Hz) or
-        "rg_world_tx" (estimates Sa when `tonic` is omitted). `separate=False` skips source
-        separation, for solo voice or a ready vocal stem. `lam` is the student's density setting.
+        The recording must be one you may view. `model` is "syllable-refiner" (any tradition; needs
+        `tonic`, Hz) or "hindustani-lm-rl" (Hindustani; estimates Sa when `tonic` is omitted).
+        `language` (one of TRANSCRIPTION_LANGUAGES, e.g. "yue-jyutping") makes the syllable-refiner
+        write its syllables in that language's phoneme set, with words for Hindi-Urdu and Cantonese;
+        without it the syllables have starts but no text. `separate=False` skips source separation,
+        for solo voice or a ready vocal stem. `lam` is the syllable-refiner's density setting.
         """
-        if model not in self.TRANSCRIPTION_MODELS:
-            raise ValueError(f"model must be one of {self.TRANSCRIPTION_MODELS}")
+        model = self._transcription_model(model)
+        if language is not None and language not in self.TRANSCRIPTION_LANGUAGES:
+            raise ValueError(f"language must be one of {self.TRANSCRIPTION_LANGUAGES}")
         if voice not in ("M", "F"):
             raise ValueError("voice must be 'M' or 'F'")
-        if model == "student" and tonic is None:
-            raise ValueError("the student model needs a tonic (Hz)")
+        if model == "syllable-refiner" and tonic is None:
+            raise ValueError("the syllable-refiner model needs a tonic (Hz)")
         payload: Dict[str, Any] = {"recordingId": recording_id, "model": model, "voice": voice, "separate": separate}
-        for k, v in (("tonic", tonic), ("title", title), ("raga", raga), ("lam", lam)):
+        for k, v in (("tonic", tonic), ("title", title), ("raga", raga), ("lam", lam), ("language", language)):
             if v is not None:
                 payload[k] = v
         return str(self._post_json("api/transcribe", payload)["jobId"])
@@ -260,7 +280,7 @@ class SwaraClient:
     def transcribe(
         self,
         recording_id: Optional[str] = None,
-        model: str = "student",
+        model: str = "syllable-refiner",
         where: str = "server",
         audio_path: Optional[str] = None,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
@@ -275,9 +295,10 @@ class SwaraClient:
         where="local": `audio_path` names a file on this machine; needs the `idtap-transcribe`
             package and its models set up here. Nothing is uploaded and nothing is saved.
 
-        `params` are those of `start_transcription` (voice, tonic, title, raga, lam, separate).
+        `params` are those of `start_transcription` (voice, tonic, title, raga, lam, separate, language).
         `on_event` receives each progress event (a dict with an `event` key) as it arrives.
         """
+        model = self._transcription_model(model)
         if where == "local":
             return self._transcribe_local(audio_path, model, on_event, **params)
         if where != "server":
