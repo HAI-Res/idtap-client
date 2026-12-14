@@ -44,6 +44,20 @@ def _klatt():
     return idtap_klatt
 
 
+HOP = 441       # samples per frame of rows from the front end (10 ms)
+HOP_5MS = 225   # and from the 5 ms Klatt-parameter models (5.1 ms: 196 frames a second)
+
+
+def render_rows(rows, hop: int = HOP, seed: int = 0, n: Optional[int] = None) -> np.ndarray:
+    """Plays control rows through the voice: `rows` is (70, frames), a frame every `hop` samples at 44.1 kHz
+    (`HOP_5MS` for rows written by the 5 ms models). Returns `n` float64 samples, by default the rows' own
+    length. Raises ImportError where `idtap_klatt` is not installed."""
+    rows = np.asarray(rows, dtype=np.float64)
+    if rows.ndim != 2 or rows.shape[0] != 70:
+        raise ValueError(f"rows must be (70, frames), got {rows.shape}")
+    return _klatt().render_rows(rows, rows.shape[1] * int(hop) if n is None else int(n), seed=seed, hop=int(hop))
+
+
 def available() -> bool:
     """Whether the `idtap_klatt` package can be imported."""
     try:
