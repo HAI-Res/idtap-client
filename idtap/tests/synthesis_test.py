@@ -841,3 +841,26 @@ def test_track_with_bad_syllable_fields_still_renders(syllable):
     assert sig.shape[0] == int(round(1.0 * SR)) + 1
     assert np.all(np.isfinite(sig))
     assert np.sqrt(np.mean(sig ** 2)) > 0.01
+
+
+@needs_voice
+def test_rows_with_5ms_frames_play_at_their_own_rate():
+    """`voice.render_rows`: the same rows at 225 samples a frame (the 5 ms models) are over in 225/441 of the
+    time, and at 441 they are what the voice's own 10 ms call plays."""
+    import idtap_klatt
+    f0 = np.zeros(100)
+    f0[10:90] = 220.0
+    track = {'f0': f0.tolist(), 'gain': (f0 > 0).astype(float).tolist(),
+             'spans': [{'start': 0.1, 'end': 0.9, 'vowel': 'a'}], 'female': False, 'seed': 0}
+    rows = idtap_klatt.sing_rows(track)
+    assert rows.shape == (70, 100)
+    ten = voice_mod.render_rows(rows)
+    five = voice_mod.render_rows(rows, hop=voice_mod.HOP_5MS)
+    assert (len(ten), len(five)) == (100 * 441, 100 * 225)
+    assert np.array_equal(ten, idtap_klatt.render_rows(rows, len(ten)))
+    level = lambda x, a, b: float(np.sqrt(np.mean(x[a:b] ** 2)))
+    assert level(ten, 30 * 441, 80 * 441) > 0.01
+    assert level(five, 30 * 225, 80 * 225) > 0.01
+    assert level(voice_mod.render_rows(rows, hop=225, n=100 * 441), 100 * 225 + 4410, 100 * 441) < 1e-4
+    with pytest.raises(ValueError):
+        voice_mod.render_rows(rows.T)
