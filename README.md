@@ -107,6 +107,33 @@ with open("recording.wav", "wb") as f:
 client.download_and_save_transcription_audio(piece, directory="./audio/")
 ```
 
+### Corpus transcription
+
+On servers with batch access enabled for your account, submit 1–128 recordings
+to the syllable-refiner. The operator sets the GPU limits. You can prepare a
+batch offline using local catalog keys, then replace them with IDTAP recording
+IDs before submission.
+
+```python
+from idtap.client import SwaraClient
+
+items = [{"recording_id": "catalog-1", "voice": "F", "tonic": 220.0,
+          "language": "yue-jyutping", "separate": True}]
+preview = SwaraClient.prepare_transcription_batch(items)  # offline
+
+# After uploading, use the actual ID returned by the server.
+items[0]["recording_id"] = uploaded_recording_id
+client = SwaraClient()
+batch = client.start_transcription_batch(items)
+jobs = client.get_transcription_batch(batch["batchId"])["jobs"]
+# client.cancel_transcription_batch(batch["batchId"])  # retains completed pieces
+```
+
+Results default to private and owner-only. Recording owners may pass
+`inherit_permissions=True` at submission to copy the recording's named editors
+and viewers when each transcription finishes. Public access is never copied.
+Operators can check recent worker contact times with `client.get_transcription_workers()`.
+
 ### Data Export
 
 ```python

@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Union, List, Callable
 
 import json
+import math
+import re
 from pathlib import Path
 
 import requests
@@ -268,6 +270,83 @@ class SwaraClient:
             if v is not None:
                 payload[k] = v
         return str(self._post_json("api/transcribe", payload)["jobId"])
+
+    @classmethod
+    def prepare_transcription_batch(
+        cls, items: List[Dict[str, Any]], *, inherit_permissions: bool = False
+    ) -> Dict[str, Any]:
+        """Validate and serialize a corpus without logging in or making any requests.
+
+        Each item uses the keyword names of start_transcription. Local catalog keys
+        may stand in for recording_id while staging. Replace them with uploaded
+        recording IDs before calling start_transcription_batch on the original items.
+        GPU allocation is controlled by the service.
+        """
+        if not isinstance(items, list) or not 1 <= len(items) <= 128:
+            raise ValueError("a batch must contain 1 to 128 recordings")
+        if not isinstance(inherit_permissions, bool):
+            raise ValueError("inherit_permissions must be a boolean")
+        rows: List[Dict[str, Any]] = []
+        seen = set()
+        allowed = {"recording_id", "model", "tonic", "voice", "title", "language", "raga", "lam", "separate"}
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or set(item) - allowed:
+                raise ValueError(f"item {index}: invalid or unknown fields")
+            key = item.get("recording_id")
+            if not isinstance(key, str) or not key.strip() or key.lower() in seen:
+                raise ValueError(f"item {index}: recording_id must be unique and nonempty")
+            seen.add(key.lower())
+            model = cls._transcription_model(item.get("model", "syllable-refiner"))
+            if model != "syllable-refiner":
+                raise ValueError(f"item {index}: batches support syllable-refiner only")
+            voice, separate = item.get("voice", "M"), item.get("separate", True)
+            if voice not in ("M", "F") or not isinstance(separate, bool):
+                raise ValueError(f"item {index}: invalid voice or separate flag")
+            language = item.get("language")
+            if language is not None and language not in cls.TRANSCRIPTION_LANGUAGES:
+                raise ValueError(f"item {index}: unsupported language")
+            for field in ("tonic", "lam"):
+                val = item.get(field)
+                if field == "lam" and val is None:
+                    continue
+                if type(val) not in (int, float) or not math.isfinite(val) or val <= 0:
+                    raise ValueError(f"item {index}: {field} must be positive and finite")
+            row = {"recordingId": key, "model": model, "voice": voice, "separate": separate}
+            for field in ("tonic", "title", "language", "raga", "lam"):
+                if item.get(field) is not None:
+                    row[field] = item[field]
+            rows.append(row)
+        return {"items": rows, "inheritPermissions": inherit_permissions}
+
+    def start_transcription_batch(
+        self, items: List[Dict[str, Any]], *, inherit_permissions: bool = False
+    ) -> Dict[str, Any]:
+        """Queue up to 128 IDTAP recordings. Returns batchId and ordered jobIds.
+
+        Requires batch access on the server. Results default to private, owner-only.
+        With inherit_permissions=True the recording owner can copy the named
+        editors and viewers at completion. Public access is never copied.
+        """
+        body = self.prepare_transcription_batch(items, inherit_permissions=inherit_permissions)
+        if any(not re.fullmatch(r"[0-9a-fA-F]{24}", r["recordingId"]) for r in body["items"]):
+            raise ValueError("upload recordings and replace catalog keys with IDTAP IDs before submitting")
+        return self._post_json("api/transcribe/batch", body)
+
+    def get_transcription_batch(self, batch_id: str) -> Dict[str, Any]:
+        """Return the batch's jobs, including status, events and finished piece IDs."""
+        if not re.fullmatch(r"[0-9a-fA-F]{24}", batch_id):
+            raise ValueError("invalid batch ID")
+        return self._get(f"api/transcribe/batch/{batch_id}")
+
+    def cancel_transcription_batch(self, batch_id: str) -> Dict[str, Any]:
+        """Cancel queued and running items. Completed transcriptions are retained."""
+        if not re.fullmatch(r"[0-9a-fA-F]{24}", batch_id):
+            raise ValueError("invalid batch ID")
+        return self._post_json(f"api/transcribe/batch/{batch_id}/cancel", {})
+
+    def get_transcription_workers(self) -> Dict[str, Any]:
+        """Operator-only worker names, pools and last contact times."""
+        return self._get("api/transcribe/workers")
 
     def get_transcription_job(self, job_id: str) -> Dict[str, Any]:
         """Status of a transcription job: `status` (queued, running, done, failed, cancelled),
