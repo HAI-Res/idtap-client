@@ -86,3 +86,35 @@ def test_local_needs_the_engine_package():
     except ImportError:
         with pytest.raises(RuntimeError, match='idtap-transcribe'):
             client.transcribe(where='local', audio_path='x.wav', model='student', tonic=220.0)
+
+
+def test_stage_without_credentials_or_uploads():
+    items = [dict(recording_id=f"local{i}", tonic=220, language="yue-jyutping") for i in range(112)]
+    staged = SwaraClient.prepare_transcription_batch(items, inherit_permissions=True)
+    assert staged["inheritPermissions"] is True and len(staged["items"]) == 112
+    assert staged["items"][0] == dict(recordingId="local0", tonic=220, language="yue-jyutping",
+                                       voice="M", separate=True, model="syllable-refiner")
+    client = SwaraClient(auto_login=False)
+    with pytest.raises(ValueError, match="catalog keys"):
+        client.start_transcription_batch(items)
+    for bad in ([], items * 2, items[:1] * 2, [dict(items[0], gpus=4)], [dict(items[0], tonic=float("nan"))],
+                [dict(items[0], separate="false")], [dict(items[0], model="hindustani-lm-rl")]):
+        with pytest.raises(ValueError):
+            SwaraClient.prepare_transcription_batch(bad)
+
+
+@responses.activate
+def test_batch_lifecycle():
+    client = SwaraClient(auto_login=False)
+    url = BASE + "api/transcribe/batch"
+    batch = "b" * 24
+    responses.post(url, json={"batchId": batch, "jobIds": ["j1"]})
+    responses.get(url + "/" + batch, json={"jobs": [{"status": "running"}]})
+    responses.post(url + "/" + batch + "/cancel", json={"jobs": [{"status": "cancelled"}]})
+    responses.get(BASE + "api/transcribe/workers", json={"workers": []})
+    item = dict(recording_id="a"*24, voice="F", tonic=220, language="yue-jyutping")
+    assert client.start_transcription_batch([item])["batchId"] == batch
+    assert json.loads(responses.calls[0].request.body)["inheritPermissions"] is False
+    assert client.get_transcription_batch(batch)["jobs"][0]["status"] == "running"
+    assert client.cancel_transcription_batch(batch)["jobs"][0]["status"] == "cancelled"
+    assert client.get_transcription_workers() == {"workers": []}
